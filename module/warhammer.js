@@ -155,6 +155,7 @@ Hooks.on('renderChatMessage', function (message, html, messageData) {
 
 export let tokenRulerTool;
 // Inject Terrain Ruler into the scene control buttons
+
 Hooks.on("getSceneControlButtons", controls => {
     if (!tokenRulerTool) {
         tokenRulerTool = {
@@ -165,11 +166,20 @@ Hooks.on("getSceneControlButtons", controls => {
             active: tokenRuler?.active,
             onClick: updateTokenRulerState,
             visible: true,
-        }
+        };
     }
-    const tokenControls = controls.find(group => group.name === "token").tools
-    tokenControls.splice(tokenControls.findIndex(tool => tool.name === "ruler") + 1, 0, tokenRulerTool)
-})
+
+    const tokenControl = controls.token;
+    if (!tokenControl) return;
+
+    const tokenControls = tokenControl.tools;
+    const rulerIndex = tokenControls.findIndex(tool => tool.name === "ruler");
+
+    if (rulerIndex !== -1) {
+        tokenControls.splice(rulerIndex + 1, 0, tokenRulerTool);
+    }
+});
+
 
 function updateTokenRulerState(newState) {
     tokenRuler.active = newState;
@@ -236,38 +246,68 @@ Hooks.once("dragRuler.ready", (SpeedProvider) => {
 
 Hooks.on('renderActorDirectory', (app, html, data) => {
 
-    //return early if user isn't a gm (and thus can't create folders, which the importer does)
-    if (!game.user.isGM)
-        return
+    // Only GMs can import rosters
+    if (!game.user.isGM) return;
 
-    html.find('div.action-buttons').append("<button class='import-roster'><i class=\"fas fa-file-import\"></i>Import Roster</button>");
-    let d = new Dialog({
-        title: "Roster Import",
-        content: "<form autocomplete=\"off\" onsubmit=\"event.preventDefault();\">\n" +
-            "    <p class=\"notes\">You may import a roster in the .ros format</p>\n" +
-            "    <div class=\"form-group\">\n" +
-            "        <label for=\"data\">Roster File</label>\n" +
-            "        <input type=\"file\" name=\"data\" accept='.ros'/>\n" +
-            "    </div>\n",
-        buttons: {
-            import: {
-                icon: "<i class=\"fas fa-file-import\"></i>",
-                label: "Import",
-                cssClass: "import default",
-                callback: html => {
-                    const form = html.find("form")[0];
-                    if ( !form.data.files.length ) return ui.notifications.error("You did not upload a data file!");
-                    readTextFromFile(form.data.files[0]).then(rosterXML => RosterImporter.import(rosterXML));
+    // Support Foundry V14 HTML elements
+    const root = html instanceof HTMLElement ? html : html?.[0];
+    if (!root) return;
+
+    const actionButtons = root.querySelector('div.action-buttons');
+    if (!actionButtons || actionButtons.querySelector('.import-roster')) return;
+
+    // Create the Import Roster button
+    const button = document.createElement('button');
+    button.className = 'import-roster';
+    button.innerHTML = '<i class="fas fa-file-import"></i> Import Roster';
+
+    actionButtons.append(button);
+
+    button.addEventListener('click', () => {
+        const d = new Dialog({
+            title: "Roster Import",
+            content: `
+                <form autocomplete="off" onsubmit="event.preventDefault();">
+                    <p class="notes">You may import a roster in the .ros format</p>
+                    <div class="form-group">
+                        <label for="data">Roster File</label>
+                        <input type="file" name="data" accept=".ros"/>
+                    </div>
+                </form>
+            `,
+            buttons: {
+                import: {
+                    icon: '<i class="fas fa-file-import"></i>',
+                    label: "Import",
+                    cssClass: "import default",
+                    callback: dialogHtml => {
+                        const dialogRoot = dialogHtml instanceof HTMLElement
+                            ? dialogHtml
+                            : dialogHtml?.[0];
+
+                        const fileInput = dialogRoot?.querySelector('input[name="data"]');
+                        const file = fileInput?.files?.[0];
+
+                        if (!file) {
+                            return ui.notifications.error("You did not upload a data file!");
+                        }
+
+                        readTextFromFile(file)
+                            .then(rosterXML => RosterImporter.import(rosterXML))
+                            .catch(error => {
+                                console.error("Roster import failed:", error);
+                                ui.notifications.error("Roster import failed. Check the console.");
+                            });
+                    }
+                },
+                no: {
+                    icon: '<i class="fas fa-times"></i>',
+                    label: "Cancel",
+                    cssClass: "no"
                 }
-            },
-            no: {
-                icon: "<i class=\"fas fa-times\"></i>",
-                label: "Cancel",
-                cssClass: "no"
             }
-        }
-    })
+        });
 
-    html.find('.import-roster').click(()=>{
-        d.render(true)})
+        d.render(true);
+    });
 });

@@ -23,16 +23,30 @@ export class WarhammerAbilitySheet extends ItemSheet {
         return `${path}/${this.item.type}-sheet.html`;
     }
 
+        
     /** @inheritdoc */
     async getData(options) {
-        const context = super.getData(options)
+        const context = super.getData(options);
         context.system = context.data.system;
-        context.descriptionHTML = await TextEditor.enrichHTML(context.system.description, {
-            secrets: this.document.isOwner,
-            async: true
-        });
+
+        // Convert Markdown bold syntax into HTML bold formatting
+        const description = context.system.description || "";
+        const formattedDescription = description.replace(
+            /\*\*([\s\S]+?)\*\*/g,
+            "<strong>$1</strong>"
+        );
+
+        context.descriptionHTML = await TextEditor.enrichHTML(
+            formattedDescription,
+            {
+                secrets: this.document.isOwner,
+                async: true
+            }
+        );
+
         return context;
     }
+
 
     /* -------------------------------------------- */
     /** @inheritdoc */

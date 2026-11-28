@@ -24,12 +24,15 @@ export class RosterImporter {
         })
     }
 
-    static async _importUnit(xml, folder){
-        let units = xml.querySelectorAll("selection[type='model']")
-        if (units.length === 0)
-            units = [xml]
-        for (const unitXml of units) {
+    
+    static async _importUnit(xml, folder) {
+        let units = xml.querySelectorAll("selection[type='model']");
 
+        if (units.length === 0) {
+            units = [xml];
+        }
+
+        for (const unitXml of units) {
             let data = {
                 name: unitXml.getAttribute('name') || xml.getAttribute('name'),
                 folder: folder.id,
@@ -37,55 +40,117 @@ export class RosterImporter {
                 system: {
                     stats: {}
                 },
-            }
+            };
 
-            // (faction) tags
-            let tags = [...xml.querySelectorAll("categories category")]
-            tags = tags.map(tag => tag.getAttribute('name'))
-            let factionTag = tags.filter(value => value.startsWith("Faction:")).map(s=>s.slice("Faction: ".length).toUpperCase())
-            factionTag = factionTag.filter(s => FACTIONS[s])
-            data.system.faction = factionTag
-            data.system.tags = Array.from(new Set(tags.filter(value => !value.startsWith("Faction:"))))
+            // Faction tags
+            let tags = [...xml.querySelectorAll("categories category")];
+            tags = tags.map(tag => tag.getAttribute('name'));
 
-            let statXml = unitXml.querySelector("characteristic[name='M']") ? unitXml : xml
-            //stats
-            data.system.stats.move = statXml.querySelector("characteristic[name='M']").firstChild.nodeValue.replace("\"", '').replace("+", '')
-            data.system.stats.toughness = statXml.querySelector("characteristic[name='T']").firstChild.nodeValue
-            data.system.stats.save = statXml.querySelector("characteristic[name='SV']").firstChild.nodeValue.replace("+", '')
+            let factionTag = tags
+                .filter(value => value.startsWith("Faction:"))
+                .map(s => s.slice("Faction: ".length).toUpperCase());
+
+            factionTag = factionTag.filter(s => FACTIONS[s]);
+
+            data.system.faction = factionTag;
+            data.system.tags = Array.from(
+                new Set(tags.filter(value => !value.startsWith("Faction:")))
+            );
+
+            // Find the correct XML element containing model characteristics
+            const hasMovement = Array.from(
+                unitXml.querySelectorAll("characteristic")
+            ).some(c => c.getAttribute("name")?.toLowerCase() === "m");
+
+            const statXml = hasMovement ? unitXml : xml;
+
+            // Read stats safely, ignoring capitalization differences
+            const getStat = (name) => {
+                const characteristic = Array.from(
+                    statXml.querySelectorAll("characteristic")
+                ).find(c =>
+                    c.getAttribute("name")?.toLowerCase() === name.toLowerCase()
+                );
+
+                if (!characteristic) {
+                    throw new Error(
+                        `Missing characteristic '${name}' for ${data.name}`
+                    );
+                }
+
+                return characteristic.textContent.trim();
+            };
+
+            // Stats
+            data.system.stats.move = getStat("M")
+                .replace(/"/g, '')
+                .replace("+", "");
+
+            data.system.stats.toughness = getStat("T");
+
+            data.system.stats.save = getStat("SV")
+                .replace("+", "");
+
+            const wounds = getStat("W");
+
             data.system.stats.wounds = {
-                value: statXml.querySelector("characteristic[name='W']").firstChild.nodeValue,
-                max: statXml.querySelector("characteristic[name='W']").firstChild.nodeValue
-            }
-            data.system.stats.leadership = statXml.querySelector("characteristic[name='LD']").firstChild.nodeValue.replace("+", '')
-            data.system.stats.control = statXml.querySelector("characteristic[name='OC']").firstChild.nodeValue
+                value: wounds,
+                max: wounds
+            };
 
-            //items
-            let actor = await Actor.create(data)
-            let rules = Array.from(xml.children).find(a => a.tagName === "rules")
+            data.system.stats.leadership = getStat("LD")
+                .replace("+", "");
+
+            data.system.stats.control = getStat("OC");
+
+            // Create actor
+            let actor = await Actor.create(data);
+
+            // Import rules
+            let rules = Array.from(xml.children)
+                .find(a => a.tagName === "rules");
 
             if (rules) {
                 for (const rule of rules.children) {
-                    await this._importItem(rule, actor)
+                    await this._importItem(rule, actor);
                 }
             }
-            let abilities = Array.from(xml.querySelectorAll("profile[typeName='Abilities']"))
-            abilities.forEach(a => this._importItem(a, actor))
 
-            let weapons = Array.from(unitXml.children).find(a => a.tagName === "selections")
-            let recursiveSelections = a => {
-                if (a.firstElementChild.tagName === "selections") {
-                    for (const child of a.firstChild.children) {
-                        recursiveSelections(child)
-                    }
-                    return
-                }
-                this._importItem(a, actor)
+            // Import abilities
+            let abilities = Array.from(
+                xml.querySelectorAll("profile[typeName='Abilities']")
+            );
+
+            for (const ability of abilities) {
+                await this._importItem(ability, actor);
             }
-            for (const weapon of weapons.children) {
-                recursiveSelections(weapon)
+
+            // Import weapons and nested selections
+            let weapons = Array.from(unitXml.children)
+                .find(a => a.tagName === "selections");
+
+            const recursiveSelections = async (a) => {
+                const nestedSelections = Array.from(a.children)
+                    .find(child => child.tagName === "selections");
+
+                if (nestedSelections) {
+                    for (const child of nestedSelections.children) {
+                        await recursiveSelections(child);
+                    }
+                    return;
+                }
+
+                await this._importItem(a, actor);
+            };
+
+            if (weapons) {
+                for (const weapon of weapons.children) {
+                    await recursiveSelections(weapon);
+                }
             }
         }
     }
+
 
     static async _importItem(xml, actor){
         try {
@@ -110,7 +175,8 @@ export class RosterImporter {
         }
         data.name = xml.getAttribute('name')
         try {
-            data.system.description = xml.querySelector("description").firstChild.textContent
+            data.system.description = xml.querySelector("description").textContent
+                .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
 
             if (data.name === "Stealth") {
                 await ActiveEffect.create({
@@ -147,7 +213,8 @@ export class RosterImporter {
         }
         data.name = xml.getAttribute('name')
         try {
-            data.system.description = xml.querySelector("characteristic[name='Description']").firstChild.textContent
+            data.system.description = xml.querySelector("characteristic[name='Description']").textContent
+                .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
             if (data.name === "Invulnerable Save") {
                 await ActiveEffect.create({
                     label: data.name,
@@ -167,40 +234,96 @@ export class RosterImporter {
         }
     }
 
-    static async _importWeapon(xml, actor){
+    
+    static async _importWeapon(xml, actor) {
         for (const profile of xml.querySelectorAll("profile")) {
-            if (!profile.getAttribute("typeName").endsWith("Weapons")) {
-                continue
+            if (!(profile.getAttribute("typeName") || "").endsWith("Weapons")) {
+                continue;
             }
+
             let data = {
                 type: "weapon",
                 system: {}
-            }
-            data.name = profile.getAttribute('name')
-            try {
-                data.system.range = profile.querySelector("characteristic[name='Range']").firstChild.nodeValue.replace("\"", '').replace("Melee", '0')
-                data.system.attacks = profile.querySelector("characteristic[name='A']").firstChild.nodeValue.replace(/(?:\D|^)D(\d)/, ' 1D$1')
-                data.system.skill = profile.querySelector("characteristic[name='BS'], characteristic[name='WS']").firstChild.nodeValue.replace("N/A", '0').replace("+", '')
-                data.system.strength = profile.querySelector("characteristic[name='S']").firstChild.nodeValue
-                data.system.ap = profile.querySelector("characteristic[name='AP']").firstChild.nodeValue
-                data.system.damage = profile.querySelector("characteristic[name='D']").firstChild.nodeValue.replace(/(?:\D|^)D(\d)/, ' 1D$1')
+            };
 
-                let tags = profile.querySelector("characteristic[name='Keywords']")?.firstChild?.nodeValue.replace(/(?:\D|^)D(\d)/, ' 1D$1').replace("+", '').split(",")
-                //clean up tag list
-                tags = tags.map(i => i.trim()).filter(i => i)
-                if (!tags || tags[0] === "-")
-                    tags = []
-                data.system.tags = []
-                for (const tag of tags) {
-                    data.system.tags.push(await this._importWTag(tag, xml.querySelector("rules"), actor))
+            data.name = profile.getAttribute("name");
+
+            try {
+                const getCharacteristic = (name) => {
+                    const characteristic = profile.querySelector(
+                        `characteristic[name='${name}']`
+                    );
+
+                    if (!characteristic) {
+                        throw new Error(`Missing weapon characteristic: ${name}`);
+                    }
+
+                    return characteristic.textContent.trim();
+                };
+
+                data.system.range = getCharacteristic("Range")
+                    .replace(/"/g, '')
+                    .replace("Melee", "0");
+
+                data.system.attacks = getCharacteristic("A")
+                    .replace(/(?:\D|^)D(\d)/, ' 1D$1');
+
+                const skillProfile = profile.querySelector(
+                    "characteristic[name='BS'], characteristic[name='WS']"
+                );
+
+                if (!skillProfile) {
+                    throw new Error("Missing weapon skill characteristic (BS/WS)");
                 }
-                let item = await Item.create(data, {parent: actor})
+
+                data.system.skill = skillProfile.textContent
+                    .trim()
+                    .replace("N/A", "0")
+                    .replace("+", "");
+
+                data.system.strength = getCharacteristic("S");
+                data.system.ap = getCharacteristic("AP");
+
+                data.system.damage = getCharacteristic("D")
+                    .replace(/(?:\D|^)D(\d)/, ' 1D$1');
+
+                // Read keywords safely, including empty characteristics
+                const keywordProfile = profile.querySelector(
+                    "characteristic[name='Keywords']"
+                );
+
+                const keywordText = keywordProfile?.textContent?.trim() || "";
+
+                let tags = keywordText && keywordText !== "-"
+                    ? keywordText
+                        .replace(/(?:\D|^)D(\d)/, ' 1D$1')
+                        .replace("+", "")
+                        .split(",")
+                        .map(tag => tag.trim())
+                        .filter(Boolean)
+                    : [];
+
+                data.system.tags = [];
+
+                for (const tag of tags) {
+                    data.system.tags.push(
+                        await this._importWTag(tag, xml.querySelector("rules"), actor)
+                    );
+                }
+
+                await Item.create(data, { parent: actor });
+
             } catch (e) {
-                ui.notifications.error("error while importing weapon '" + data.name + "' on actor '"+ actor.name + "', item omitted")
-                console.error(e)
+                ui.notifications.error(
+                    "error while importing weapon '" + data.name +
+                    "' on actor '" + actor.name + "', item omitted"
+                );
+
+                console.error(e);
             }
         }
     }
+
 
     static async _importWTag(tag, rules, actor){
         try {
@@ -219,7 +342,8 @@ export class RosterImporter {
                 if (name === data.name.toUpperCase()
                     || name === tag.toUpperCase()
                     || (name.startsWith("ANTI-") && name === data.name.slice(0, "ANTI-".length).toUpperCase())) {
-                    data.system.description = rule.firstChild.textContent
+                    data.system.description = (rule.querySelector("description")?.textContent || "")
+                        .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
                 }
             }
             if (!data.system.description) {
