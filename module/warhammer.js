@@ -82,15 +82,41 @@ Hooks.once('init', function() {
 });
 
 //turn tag string into array of tags
+
 Hooks.on('preUpdateActor', function (actor, change, options, userid) {
-        if (change?.system?.baseSize){
-            if (!change.prototypeToken){
-                change.prototypeToken = {height:0,width:0}
-            }
-            change.prototypeToken.height = mmToInch(change.system.baseSize) //convert mm to inches
-            change.prototypeToken.width =  mmToInch(change.system.baseSize)
-        }
-})
+    const newBaseSize = change?.system?.baseSize;
+
+    // No base-size change included in this update
+    if (newBaseSize === undefined || newBaseSize === null) {
+        return;
+    }
+
+    // Do not reset dimensions if the base size is unchanged
+    if (Number(newBaseSize) === Number(actor.system.baseSize)) {
+        return;
+    }
+
+    // Respect explicitly supplied prototype-token dimensions
+    const prototypeToken = change.prototypeToken;
+
+    if (
+        prototypeToken?.width !== undefined ||
+        prototypeToken?.height !== undefined ||
+        change["prototypeToken.width"] !== undefined ||
+        change["prototypeToken.height"] !== undefined
+    ) {
+        return;
+    }
+
+    // Base size genuinely changed: synchronize token dimensions
+    const size = mmToInch(Number(newBaseSize));
+
+    change.prototypeToken ??= {};
+    change.prototypeToken.width = size;
+    change.prototypeToken.height = size;
+});
+
+
 Hooks.on('preCreateActor', function (actor, data, options, userid) {
     actor.updateSource({
         prototypeToken: {

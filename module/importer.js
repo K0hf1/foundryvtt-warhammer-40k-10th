@@ -235,6 +235,7 @@ export class RosterImporter {
     }
 
     
+    
     static async _importWeapon(xml, actor) {
         for (const profile of xml.querySelectorAll("profile")) {
             if (!(profile.getAttribute("typeName") || "").endsWith("Weapons")) {
@@ -261,13 +262,22 @@ export class RosterImporter {
                     return characteristic.textContent.trim();
                 };
 
-                data.system.range = getCharacteristic("Range")
-                    .replace(/"/g, '')
+                // Range
+                const rangeText = getCharacteristic("Range")
+                    .replace(/"/g, "")
                     .replace("Melee", "0");
 
-                data.system.attacks = getCharacteristic("A")
-                    .replace(/(?:\D|^)D(\d)/, ' 1D$1');
+                data.system.range = Number(rangeText);
 
+                if (!Number.isFinite(data.system.range)) {
+                    throw new Error(`Invalid weapon range: ${rangeText}`);
+                }
+
+                // Attacks (supports dice expressions)
+                data.system.attacks = getCharacteristic("A")
+                    .replace(/(?:\D|^)D(\d)/, " 1D$1");
+
+                // Weapon skill
                 const skillProfile = profile.querySelector(
                     "characteristic[name='BS'], characteristic[name='WS']"
                 );
@@ -276,28 +286,56 @@ export class RosterImporter {
                     throw new Error("Missing weapon skill characteristic (BS/WS)");
                 }
 
-                data.system.skill = skillProfile.textContent
-                    .trim()
-                    .replace("N/A", "0")
+                const skillText = skillProfile.textContent.trim().toUpperCase();
+
+                data.system.skill =
+                    skillText === "-" || skillText === "N/A"
+                        ? 0
+                        : Number(skillText.replace("+", ""));
+
+                if (
+                    !Number.isFinite(data.system.skill) ||
+                    data.system.skill < 0 ||
+                    data.system.skill > 6
+                ) {
+                    throw new Error(`Invalid weapon skill value: ${skillText}`);
+                }
+
+                // Strength
+                const strengthText = getCharacteristic("S")
                     .replace("+", "");
 
-                data.system.strength = getCharacteristic("S");
-                data.system.ap = getCharacteristic("AP");
+                data.system.strength = Number(strengthText);
 
+                if (!Number.isFinite(data.system.strength)) {
+                    throw new Error(`Invalid weapon strength: ${strengthText}`);
+                }
+
+                // Armour Penetration
+                const apText = getCharacteristic("AP")
+                    .replace("+", "");
+
+                data.system.ap = Number(apText);
+
+                if (!Number.isFinite(data.system.ap)) {
+                    throw new Error(`Invalid weapon AP: ${apText}`);
+                }
+
+                // Damage (supports dice expressions)
                 data.system.damage = getCharacteristic("D")
-                    .replace(/(?:\D|^)D(\d)/, ' 1D$1');
+                    .replace(/(?:\D|^)D(\d)/, " 1D$1");
 
-                // Read keywords safely, including empty characteristics
+                // Keywords
                 const keywordProfile = profile.querySelector(
                     "characteristic[name='Keywords']"
                 );
 
                 const keywordText = keywordProfile?.textContent?.trim() || "";
 
-                let tags = keywordText && keywordText !== "-"
+                const tags = keywordText && keywordText !== "-"
                     ? keywordText
-                        .replace(/(?:\D|^)D(\d)/, ' 1D$1')
-                        .replace("+", "")
+                        .replace(/(?:\D|^)D(\d)/, " 1D$1")
+                        .replace(/\+/g, "")
                         .split(",")
                         .map(tag => tag.trim())
                         .filter(Boolean)
@@ -306,59 +344,123 @@ export class RosterImporter {
                 data.system.tags = [];
 
                 for (const tag of tags) {
-                    data.system.tags.push(
-                        await this._importWTag(tag, xml.querySelector("rules"), actor)
+                    const tagId = await this._importWTag(
+                        tag,
+                        xml.querySelector("rules"),
+                        actor
                     );
+
+                    if (tagId) {
+                        data.system.tags.push(tagId);
+                    }
                 }
 
                 await Item.create(data, { parent: actor });
 
             } catch (e) {
                 ui.notifications.error(
-                    "error while importing weapon '" + data.name +
+                    "Error importing weapon '" + data.name +
                     "' on actor '" + actor.name + "', item omitted"
                 );
 
-                console.error(e);
+                console.error("Weapon import failed:", data.name, e);
             }
         }
     }
 
 
-    static async _importWTag(tag, rules, actor){
+
+    
+    static async _importWTag(tag, rules, actor) {
         try {
             let data = {
                 type: "wtag",
                 system: {}
+            };
+
+            // Separate the keyword name from its numeric value
+            const valueRegx = /(\D+)(\d+.*)?/;
+            const match = tag.match(valueRegx);
+
+            if (!match) {
+                throw new Error(`Could not parse weapon tag: ${tag}`);
             }
-            let valueRegx = new RegExp(/(\D+)(\d+.*)?/)
-            let match = tag.match(valueRegx)
 
-            data.name = match[1].trim()
-            data.system.value = match[2]?.trim()
+            data.name = match[1].trim();
 
-            for (const rule of rules.children) {
-                const name = rule.getAttribute('name').toUpperCase();
-                if (name === data.name.toUpperCase()
-                    || name === tag.toUpperCase()
-                    || (name.startsWith("ANTI-") && name === data.name.slice(0, "ANTI-".length).toUpperCase())) {
-                    data.system.description = (rule.querySelector("description")?.textContent || "")
-                        .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
+            // Extract the numeric roll value and any condition after ":"
+            const rawValue = match[2]?.trim() || "";
+            let condition = "";
+
+            if (rawValue) {
+                const colonIndex = rawValue.indexOf(":");
+
+                const valueText = colonIndex >= 0
+                    ? rawValue.slice(0, colonIndex).trim()
+                    : rawValue;
+
+                condition = colonIndex >= 0
+                    ? rawValue.slice(colonIndex + 1).trim()
+                    : "";
+
+                if (valueText) {
+                    if (!Roll.validate(valueText)) {
+                        throw new Error(`Invalid roll value: ${valueText}`);
+                    }
+
+                    data.system.value = valueText;
                 }
             }
-            if (!data.system.description) {
-                // console.log(tag, rules, actor)
-                console.warn("Could not find description for weapon tag '" + data.name + "' on actor '" + actor.name + "', proceeding with blank description")
+
+            // Find the matching rule description
+            for (const rule of rules?.children ?? []) {
+                const name = rule.getAttribute("name").toUpperCase();
+
+                if (
+                    name === data.name.toUpperCase() ||
+                    name === tag.toUpperCase() ||
+                    (name.startsWith("ANTI-") &&
+                        name === data.name.slice(0, "ANTI-".length).toUpperCase())
+                ) {
+                    data.system.description =
+                        (rule.querySelector("description")?.textContent || "")
+                            .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
+                }
             }
 
-            if (OPTIONAL_TAGS.includes(data.name.toUpperCase()))
-                data.system.optional = true
+            // Preserve any additional keyword condition
+            if (condition) {
+                const escapedCondition = foundry.utils.escapeHTML(condition);
 
-            let item = await Item.create(data, {parent: actor})
-            return item.id
+                data.system.description =
+                    (data.system.description || "") +
+                    `<p><strong>Condition:</strong> ${escapedCondition}</p>`;
+            }
+
+            if (!data.system.description) {
+                console.warn(
+                    "Could not find description for weapon tag '" +
+                    data.name + "' on actor '" + actor.name +
+                    "', proceeding with blank description"
+                );
+            }
+
+            if (OPTIONAL_TAGS.includes(data.name.toUpperCase())) {
+                data.system.optional = true;
+            }
+
+            const item = await Item.create(data, { parent: actor });
+            return item.id;
+
         } catch (e) {
-            ui.notifications.error("error while importing weapon tag '" + data.name + "' on actor '"+ actor.name + "', tag omitted")
-            console.error(e)
+            ui.notifications.error(
+                "Error importing weapon tag '" + tag +
+                "' on actor '" + actor.name + "', tag omitted"
+            );
+
+            console.error("Weapon tag import failed:", tag, e);
+            return undefined;
         }
     }
+
 }
